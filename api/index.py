@@ -1,12 +1,10 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-import httpx  # Better for Async FastAPI than 'requests'
-import time
-import asyncio
+import httpx
 
-# The 'app' instance must be at the top level
 app = FastAPI()
 
+# Enable CORS so your mobile app can communicate with Render
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -14,53 +12,44 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Global Cache (Note: In Serverless, this reset when the function "cold starts")
-cache = {"data": [], "last_fetch": 0}
+# Replace this with the key you copied from RapidAPI
+RAPID_API_KEY = "b4cee0d246msh997326361ba93a5p1d5434jsnf892d63e9a27"
+RAPID_API_HOST = "coingecko.p.rapidapi.com"
 
 @app.get("/")
-async def root():
-    return {"message": "Sentinel Core API is live", "status": "online"}
+async def health_check():
+    return {"status": "online", "gateway": "RapidAPI Proxy Active"}
 
 @app.get("/api/market")
 async def get_market_data():
-    current_time = time.time()
+    url = f"https://{RAPID_API_HOST}/coins/markets"
     
-    # 1. Check Cache (60 seconds)
-    if current_time - cache["last_fetch"] < 60 and cache["data"]:
-        return cache["data"]
+    # These parameters match your existing CoinGecko setup
+    params = {
+        "vs_currency": "usd",
+        "page": "1",
+        "per_page": 100,
+        "order": "market_cap_desc",
+        "sparkline": "false",
+        "price_change_percentage": "24h"
+    }
+    
+    headers = {
+        "X-RapidAPI-Key": RAPID_API_KEY,
+        "X-RapidAPI-Host": RAPID_API_HOST
+    }
 
-    # 2. Fetch from CoinGecko
     try:
-        url = "https://api.coingecko.com/api/v3/coins/markets"
-        params = {
-            "vs_currency": "usd",
-            "order": "market_cap_desc",
-            "per_page": 100,
-            "page": 1,
-            "sparkline": "false",
-            "price_change_percentage": "24h"
-        }
-        
-        # Using httpx for better async performance on Vercel
         async with httpx.AsyncClient() as client:
-            response = await client.get(url, params=params, timeout=10.0)
-        
-        # Handle Rate Limiting (CoinGecko Free Tier is strict)
-        if response.status_code == 429:
-            return cache["data"] if cache["data"] else {"error": "Rate limited, try again later"}
+            # We call RapidAPI instead of calling CoinGecko directly
+            response = await client.get(url, headers=headers, params=params, timeout=15.0)
             
-        response.raise_for_status()
-        data = response.json()
-        
-        # 3. Update Cache
-        cache["data"] = data
-        cache["last_fetch"] = current_time
-        return data
-        
+            # If everything is okay, return the data
+            if response.status_code == 200:
+                return response.json()
+            
+            # If RapidAPI is limited, return a friendly error message
+            return {"error": "API Gateway busy", "status": response.status_code}
+            
     except Exception as e:
-        # Fallback to cache or empty list
-        print(f"Error fetching data: {e}")
-        return cache["data"] if cache["data"] else []
-
-# Do NOT use app.run() or uvicorn.run() here. 
-# Vercel handles the execution automatically.
+        return {"error": "Connection failed", "details": str(e)}
